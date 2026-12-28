@@ -12,9 +12,11 @@ from datetime import datetime
 
 from core.models.assets import (
     DEFAULT_DRAG_PROPERTIES,
+    DEFAULT_SRP_PROPERTIES,
     DragProperties,
     GroundStationInformation,
     SatelliteInformation,
+    SolarRadiationProperties,
     TimeInterval,
 )
 from core.models.propagation import (
@@ -58,6 +60,7 @@ def propagate_and_extract_for_satellite(
     propagation_end_time: datetime,
     earth_shape: OneAxisEllipsoid,
     default_drag_properties: DragProperties | None = DEFAULT_DRAG_PROPERTIES,
+    default_srp_properties: SolarRadiationProperties | None = DEFAULT_SRP_PROPERTIES,
 ) -> tuple[list[GlobalTrackPoint], list[OverpassBlock]]:
     """Propagates a single satellite and extracts its global track and overpass blocks."""
     if default_drag_properties is None:
@@ -65,9 +68,15 @@ def propagate_and_extract_for_satellite(
     else:
         drag_properties = satellite_info.drag or default_drag_properties
 
+    if default_srp_properties is None:
+        srp_properties = None
+    else:
+        srp_properties = satellite_info.srp or default_srp_properties
+
     propagator, inertial_frame = build_satellite_propagator(
         satellite_info=satellite_info,
         drag_properties=drag_properties,
+        srp_properties=srp_properties,
     )
     satellite_event_log: list[OverpassEvent] = []
 
@@ -144,11 +153,13 @@ def run_orekit_engine(
     time_interval: TimeInterval,
     on_progress_update: Callable[[str, str, int], None] | None = None,
     default_drag_properties: DragProperties | None = DEFAULT_DRAG_PROPERTIES,
+    default_srp_properties: SolarRadiationProperties | None = DEFAULT_SRP_PROPERTIES,
 ) -> PropagationResult:
     """Run the complete Orekit propagation pipeline for one run.
 
     default_drag_properties is used for satellites without their own drag values.
     None switches atmospheric drag off for all satellites.
+    default_srp_properties works the same way for solar radiation pressure.
     """
     report_progress(
         run_id,
@@ -226,6 +237,7 @@ def run_orekit_engine(
             propagation_end_time=propagation_end_time,
             earth_shape=earth_shape,
             default_drag_properties=default_drag_properties,
+            default_srp_properties=default_srp_properties,
         )
         global_tracks.append(
             SatelliteTrajectory(

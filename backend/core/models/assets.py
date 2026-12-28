@@ -30,6 +30,32 @@ class DragProperties:
 DEFAULT_DRAG_PROPERTIES = DragProperties()
 
 
+@dataclass(frozen=True)
+class SolarRadiationProperties:
+    """Satellite properties needed for solar radiation pressure (cannonball model).
+
+    They come from the SatOS satellite variables srp_cross_section and
+    reflectivity_coefficient. The sun-facing area is separate from the drag cross section,
+    because solar panels usually add much more area towards the Sun than in flight
+    direction. The mass is shared with the drag properties.
+    The defaults below are the fallback for satellites without these variables. They are
+    ASSUMPTIONS for a small satellite: the drag cross section and Cr = 1.5, between a
+    perfect absorber (1.0) and a perfect mirror (2.0).
+    """
+    cross_section_m2: float = 0.5
+    reflectivity_coefficient: float = 1.5
+
+    def __post_init__(self) -> None:
+        from math import isfinite
+        if not (isfinite(self.cross_section_m2) and self.cross_section_m2 > 0.0):
+            raise ValueError("The SRP cross section must be finite and greater than zero.")
+        if not (isfinite(self.reflectivity_coefficient) and 1.0 <= self.reflectivity_coefficient <= 2.0):
+            raise ValueError("The reflectivity coefficient must lie between 1.0 and 2.0.")
+
+
+DEFAULT_SRP_PROPERTIES = SolarRadiationProperties()
+
+
 @dataclass
 class SatelliteInformation:
     name: str
@@ -38,6 +64,8 @@ class SatelliteInformation:
     state_timestamp: datetime
     # None: SatOS holds no usable drag values, the propagation uses its default.
     drag: Optional[DragProperties] = None
+    # None: SatOS holds no usable SRP values, the propagation uses its default.
+    srp: Optional[SolarRadiationProperties] = None
 
 
 @dataclass
