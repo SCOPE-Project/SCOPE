@@ -10,7 +10,14 @@ from api_connect.satio_session import SatIOSession
 from pydantic_models.definitions import SatelliteModel
 from pydantic_models.activity import ActivityInfoModel, ActivityStatus
 from pydantic_models.schedule_event import ScheduleEventModel
-from core.models.assets import DEFAULT_DRAG_PROPERTIES, DragProperties, SatelliteInformation, GroundStationInformation
+from core.models.assets import (
+    DEFAULT_DRAG_PROPERTIES,
+    DEFAULT_SRP_PROPERTIES,
+    DragProperties,
+    SolarRadiationProperties,
+    SatelliteInformation,
+    GroundStationInformation,
+)
 from core.models.scheduling import LinkBlock, ScheduledLinkStatus, OverrideState
 from core.models.activities import Activity, AssetSchedule
 from app.models.satos import ActivityDTO, AssetInformation
@@ -30,7 +37,8 @@ from app.services.satos_connector import (
 
 class AssetRepository:
     _satellite_infos: dict[str, SatelliteInformation] = {}
-    _drag_warnings: dict[str, str] = {}
+    # Drag and SRP fallback warnings per satellite, shown with the asset.
+    _satellite_warnings: dict[str, str] = {}
     _groundstation_infos: dict[str, GroundStationInformation] = {}
     
     _raw_asset_models: dict[str, SatelliteModel] = {}
@@ -128,7 +136,7 @@ class AssetRepository:
                                 eligible=True,
                                 classification="satellite",
                                 details=cls._satellite_infos[asset_name],
-                                warning=cls._drag_warnings.get(asset_name),
+                                warning=cls._satellite_warnings.get(asset_name),
                             ))
                         except Exception as e:
                             reason = f"Malformed satellite model: {e}"
@@ -268,12 +276,15 @@ class AssetRepository:
         if state_timestamp is None:
             raise ValueError(f"{satellite_name}: Missing required variable: 'state_timestamp'")
         
-        # 5. Drag values are optional: fall back to defaults, but tell the operator
+        # 5. Drag and SRP values are optional: fall back to defaults, but tell the operator
         drag, drag_warning = cls._read_drag_properties(raw_satellite_model.variableDefinitions)
-        cls._drag_warnings.pop(satellite_name, None)
-        if drag_warning:
-            cls._drag_warnings[satellite_name] = drag_warning
-            warnings.warn(f"{satellite_name}: {drag_warning}", UserWarning)
+        srp, srp_warning = cls._read_srp_properties(raw_satellite_model.variableDefinitions)
+        property_warnings = [warning for warning in (drag_warning, srp_warning) if warning]
+        cls._satellite_warnings.pop(satellite_name, None)
+        if property_warnings:
+            cls._satellite_warnings[satellite_name] = " ".join(property_warnings)
+        for warning in property_warnings:
+            warnings.warn(f"{satellite_name}: {warning}", UserWarning)
 
         # 6. Create the internal domain model
         satellite_information = SatelliteInformation(
@@ -282,6 +293,7 @@ class AssetRepository:
             velocity_v=velocity_v,
             state_timestamp=state_timestamp,
             drag=drag,
+            srp=srp,
         )
         
         # 7. Cache and return
@@ -298,15 +310,9 @@ class AssetRepository:
 
         :return: (drag properties or None, warning or None)
         """
-        values: dict[str, float] = {}
-        for var in variable_definitions:
-            if var.name in ("mass", "cross_section", "drag_coefficient"):
-                default = var.floatDefinition.defaultValue if var.floatDefinition else None
-                # 0.0 is the usual API default and physically impossible here.
-                if default is not None and isfinite(default) and default > 0.0:
-                    values[var.name] = float(default)
-
-        unusable = [name for name in ("mass", "cross_section", "drag_coefficient") if name not in values]
+        names = ("mass", "cross_section", "drag_coefficient")
+        values = AssetRepository._read_positive_floats(variable_definitions, names)
+        unusable = [name for name in names if name not in values]
         if not unusable:
             return DragProperties(
                 mass_kg=values["mass"],
@@ -320,6 +326,48 @@ class AssetRepository:
             f"Cd {fallback.drag_coefficient:g}). Missing or not a positive float in SatOS: "
             f"{', '.join(unusable)}."
         )
+
+    @staticmethod
+    def _read_srp_properties(variable_definitions) -> tuple[SolarRadiationProperties | None, str | None]:
+        """
+        Reads srp_cross_section [m^2] and reflectivity_coefficient [-] from the SatOS variables.
+
+        Like the drag values, both are only used together. The reflectivity coefficient must
+        lie between 1.0 (absorbs everything) and 2.0 (mirrors everything).
+
+        :return: (SRP properties or None, warning or None)
+        """
+        names = ("srp_cross_section", "reflectivity_coefficient")
+        values = AssetRepository._read_positive_floats(variable_definitions, names)
+        reflectivity = values.get("reflectivity_coefficient")
+        if reflectivity is not None and not 1.0 <= reflectivity <= 2.0:
+            del values["reflectivity_coefficient"]
+
+        unusable = [name for name in names if name not in values]
+        if not unusable:
+            return SolarRadiationProperties(
+                cross_section_m2=values["srp_cross_section"],
+                reflectivity_coefficient=values["reflectivity_coefficient"],
+            ), None
+
+        fallback = DEFAULT_SRP_PROPERTIES
+        return None, (
+            f"Solar radiation pressure uses assumed values ({fallback.cross_section_m2:g} m², "
+            f"Cr {fallback.reflectivity_coefficient:g}). Missing or invalid in SatOS "
+            f"(Cr must lie between 1 and 2): {', '.join(unusable)}."
+        )
+
+    @staticmethod
+    def _read_positive_floats(variable_definitions, names: Sequence[str]) -> dict[str, float]:
+        """Default values of the named float variables that are finite and greater than zero."""
+        values: dict[str, float] = {}
+        for var in variable_definitions:
+            if var.name in names:
+                default = var.floatDefinition.defaultValue if var.floatDefinition else None
+                # 0.0 is the usual API default and physically impossible here.
+                if default is not None and isfinite(default) and default > 0.0:
+                    values[var.name] = float(default)
+        return values
     
     @classmethod
     def get_groundstation_information(cls, groundstation_name: str) -> GroundStationInformation:

@@ -68,9 +68,9 @@ def test_engine_uses_the_drag_values_of_the_satellite(monkeypatch):
     used = []
     real_builder = orekit_engine.build_satellite_propagator
 
-    def spy(satellite_info, drag_properties):
+    def spy(satellite_info, drag_properties, **other_forces):
         used.append(drag_properties)
-        return real_builder(satellite_info=satellite_info, drag_properties=drag_properties)
+        return real_builder(satellite_info=satellite_info, drag_properties=drag_properties, **other_forces)
 
     monkeypatch.setattr(orekit_engine, "build_satellite_propagator", spy)
     own, other = _satellite(), _satellite()

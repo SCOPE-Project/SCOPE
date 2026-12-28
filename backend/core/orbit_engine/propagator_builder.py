@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from org.orekit.propagation import BoundedPropagator, SpacecraftState
     from org.orekit.propagation.numerical import NumericalPropagator
+    from org.orekit.bodies import OneAxisEllipsoid
     from org.orekit.frames import Frame
     from org.orekit.time import AbsoluteDate
 from datetime import datetime
@@ -11,8 +12,10 @@ from functools import lru_cache
 
 from core.models.assets import (
     DEFAULT_DRAG_PROPERTIES,
+    DEFAULT_SRP_PROPERTIES,
     DragProperties,
     SatelliteInformation,
+    SolarRadiationProperties,
 )
 from core.orbit_engine.time_utils import normalize_datetime_to_utc
 
@@ -24,6 +27,11 @@ DEFAULT_POSITION_TOLERANCE_M = 10.0
 # Below this altitude a satellite is treated as re-entered and propagation stops.
 REENTRY_ALTITUDE_M = 120_000.0
 
+# Degree and order of the Earth gravity field (EIGEN-6S from orekit-data).
+# 20x20 resolves the zonal and tesseral terms that matter for LEO over days; higher
+# degrees mainly cost run time.
+DEFAULT_GRAVITY_FIELD_DEGREE = 20
+
 
 # ==========================================
 # SATELLITE PROPAGATOR SETUP
@@ -31,20 +39,39 @@ def build_satellite_propagator(
     satellite_info: SatelliteInformation,
     position_tolerance_m: float = DEFAULT_POSITION_TOLERANCE_M,
     drag_properties: DragProperties | None = DEFAULT_DRAG_PROPERTIES,
+    srp_properties: SolarRadiationProperties | None = DEFAULT_SRP_PROPERTIES,
+    gravity_field_degree: int | None = DEFAULT_GRAVITY_FIELD_DEGREE,
+    third_body: bool = True,
 ) -> tuple[NumericalPropagator, Frame]:
     """Build an Orekit numerical propagator from a Cartesian GCRF satellite state.
 
-    drag_properties=None disables atmospheric drag (central attraction plus J2 only).
+    Force model, each part can be switched off for comparisons:
+    - central Earth attraction (always)
+    - Earth gravity field of degree and order gravity_field_degree;
+      None falls back to the analytical J2 term only
+    - Sun and Moon as third bodies (third_body)
+    - solar radiation pressure with Earth shadow (srp_properties=None disables it)
+    - NRLMSISE-00 atmospheric drag (drag_properties=None disables it)
+
+    The spacecraft mass comes from drag_properties, else from the satellite's own drag
+    values, else from the drag default. SRP needs it even when drag is off.
 
     setup_orekit_environment must run before this function imports Orekit classes.
     """
     if position_tolerance_m <= 0.0:
         raise ValueError("The position tolerance must be a positive number.")
+    if gravity_field_degree is not None and gravity_field_degree < 2:
+        raise ValueError("The gravity field degree must be at least 2 (or None for J2 only).")
 
     from orekit_jpype.pyhelpers import datetime_to_absolutedate
     from org.hipparchus.geometry.euclidean.threed import Vector3D
     from org.hipparchus.ode.nonstiff import DormandPrince853Integrator
-    from org.orekit.forces.gravity import J2OnlyPerturbation, NewtonianAttraction
+    from org.orekit.bodies import OneAxisEllipsoid
+    from org.orekit.forces.gravity import (
+        HolmesFeatherstoneAttractionModel,
+        J2OnlyPerturbation,
+        NewtonianAttraction,
+    )
     from org.orekit.frames import FramesFactory
     from org.orekit.orbits import CartesianOrbit, OrbitType
     from org.orekit.propagation import SpacecraftState
@@ -81,11 +108,10 @@ def build_satellite_propagator(
         state_absolute_date,
         Constants.MU_E,
     )
-    initial_spacecraft_state = SpacecraftState(initial_orbit)
-    if drag_properties is not None:
-        initial_spacecraft_state = initial_spacecraft_state.withMass(
-            float(drag_properties.mass_kg)
-        )
+    mass_properties = drag_properties or satellite_info.drag or DEFAULT_DRAG_PROPERTIES
+    initial_spacecraft_state = SpacecraftState(initial_orbit).withMass(
+        float(mass_properties.mass_kg)
+    )
 
     tolerance_vectors = NumericalPropagator.tolerances(
         float(position_tolerance_m),
@@ -108,21 +134,83 @@ def build_satellite_propagator(
     propagator.setMu(Constants.MU_E)
     propagator.setInitialState(initial_spacecraft_state)
 
-    # Force model: central Earth attraction plus J2, and optionally atmospheric drag.
+    earth_shape = OneAxisEllipsoid(Constants.R_E, Constants.f_E, earth_fixed_frame)
+
+    # The Holmes-Featherstone model only holds the non-central terms, so the central
+    # attraction stays a separate force.
     propagator.addForceModel(NewtonianAttraction(Constants.MU_E))
-    propagator.addForceModel(
-        J2OnlyPerturbation(
-            Constants.MU_E,
-            Constants.R_E,
-            Constants.J2_E,
-            earth_fixed_frame,
+    if gravity_field_degree is None:
+        propagator.addForceModel(
+            J2OnlyPerturbation(
+                Constants.MU_E,
+                Constants.R_E,
+                Constants.J2_E,
+                earth_fixed_frame,
+            )
         )
-    )
+    else:
+        propagator.addForceModel(
+            HolmesFeatherstoneAttractionModel(
+                earth_fixed_frame,
+                _load_gravity_field(gravity_field_degree),
+            )
+        )
+
+    if third_body:
+        _add_third_bodies(propagator)
+
+    if srp_properties is not None:
+        _add_solar_radiation_pressure(propagator, srp_properties, earth_shape)
 
     if drag_properties is not None:
-        _add_atmospheric_drag(propagator, drag_properties, earth_fixed_frame)
+        _add_atmospheric_drag(propagator, drag_properties, earth_shape)
 
     return propagator, inertial_frame
+
+
+@lru_cache(maxsize=4)
+def _load_gravity_field(degree: int):
+    """Load the normalized spherical harmonics (degree x order) once per process."""
+    from org.orekit.forces.gravity.potential import GravityFieldFactory
+
+    return GravityFieldFactory.getNormalizedProvider(degree, degree)
+
+
+def _add_third_bodies(propagator: NumericalPropagator) -> None:
+    """Add the point-mass attraction of Sun and Moon (JPL DE-440 ephemerides)."""
+    from org.orekit.bodies import CelestialBodyFactory
+    from org.orekit.forces.gravity import ThirdBodyAttraction
+
+    propagator.addForceModel(ThirdBodyAttraction(CelestialBodyFactory.getSun()))
+    propagator.addForceModel(ThirdBodyAttraction(CelestialBodyFactory.getMoon()))
+
+
+def _add_solar_radiation_pressure(
+    propagator: NumericalPropagator,
+    srp_properties: SolarRadiationProperties,
+    earth_shape: OneAxisEllipsoid,
+) -> None:
+    """Add cannonball solar radiation pressure.
+
+    The force is zero in the Earth's umbra and scaled down in the penumbra; Orekit adds
+    the eclipse events to the integrator so it steps cleanly across shadow boundaries.
+    """
+    from org.orekit.bodies import CelestialBodyFactory
+    from org.orekit.forces.radiation import (
+        IsotropicRadiationSingleCoefficient,
+        SolarRadiationPressure,
+    )
+
+    propagator.addForceModel(
+        SolarRadiationPressure(
+            CelestialBodyFactory.getSun(),
+            earth_shape,
+            IsotropicRadiationSingleCoefficient(
+                float(srp_properties.cross_section_m2),
+                float(srp_properties.reflectivity_coefficient),
+            ),
+        )
+    )
 
 
 @lru_cache(maxsize=1)
@@ -136,21 +224,18 @@ def _load_space_weather():
 def _add_atmospheric_drag(
     propagator: NumericalPropagator,
     drag_properties: DragProperties,
-    earth_fixed_frame: Frame,
+    earth_shape: OneAxisEllipsoid,
 ) -> None:
     """Add NRLMSISE-00 drag driven by the CSSI space weather file in orekit-data.
 
     The atmosphere co-rotates with the Earth: Orekit evaluates the drag force with the
     satellite velocity relative to the Earth-fixed air mass.
     """
-    from org.orekit.bodies import CelestialBodyFactory, OneAxisEllipsoid
+    from org.orekit.bodies import CelestialBodyFactory
     from org.orekit.forces.drag import DragForce, IsotropicDrag
     from org.orekit.models.earth.atmosphere import NRLMSISE00
     from org.orekit.propagation.events import AltitudeDetector
 
-    from core.astrodynamics.constants import Constants
-
-    earth_shape = OneAxisEllipsoid(Constants.R_E, Constants.f_E, earth_fixed_frame)
     atmosphere = NRLMSISE00(_load_space_weather(), CelestialBodyFactory.getSun(), earth_shape)
 
     propagator.addForceModel(
