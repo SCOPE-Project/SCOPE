@@ -3,26 +3,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import List
+from typing import List, Optional
 
 APPROXIMATE_ECI_FRAME = "ECI (GMST-only GCRF approximation)"
-
-
-@dataclass
-class SatelliteInformation:
-    name: str
-    position_r: List[float]
-    velocity_v: List[float]
-    state_timestamp: datetime
 
 
 @dataclass(frozen=True)
 class DragProperties:
     """Satellite properties needed for atmospheric drag.
 
-    SatOS does not provide these values, so the defaults are ASSUMPTIONS for a small
-    VLEO satellite (drag coefficient * area / mass = 0.011 m^2/kg). Replace them with
-    the real satellite data before using the results.
+    They come from the SatOS satellite variables mass, cross_section and drag_coefficient.
+    The defaults below are the fallback for satellites without these variables. They are
+    ASSUMPTIONS for a small VLEO satellite (drag coefficient * area / mass = 0.011 m^2/kg).
     """
     mass_kg: float = 100.0
     cross_section_m2: float = 0.5
@@ -36,6 +28,16 @@ class DragProperties:
 
 
 DEFAULT_DRAG_PROPERTIES = DragProperties()
+
+
+@dataclass
+class SatelliteInformation:
+    name: str
+    position_r: List[float]
+    velocity_v: List[float]
+    state_timestamp: datetime
+    # None: SatOS holds no usable drag values, the propagation uses its default.
+    drag: Optional[DragProperties] = None
 
 
 @dataclass

@@ -57,9 +57,14 @@ def propagate_and_extract_for_satellite(
     propagation_start_time: datetime,
     propagation_end_time: datetime,
     earth_shape: OneAxisEllipsoid,
-    drag_properties: DragProperties | None = DEFAULT_DRAG_PROPERTIES,
+    default_drag_properties: DragProperties | None = DEFAULT_DRAG_PROPERTIES,
 ) -> tuple[list[GlobalTrackPoint], list[OverpassBlock]]:
     """Propagates a single satellite and extracts its global track and overpass blocks."""
+    if default_drag_properties is None:
+        drag_properties = None
+    else:
+        drag_properties = satellite_info.drag or default_drag_properties
+
     propagator, inertial_frame = build_satellite_propagator(
         satellite_info=satellite_info,
         drag_properties=drag_properties,
@@ -138,11 +143,12 @@ def run_orekit_engine(
     groundstation_infos: list[GroundStationInformation],
     time_interval: TimeInterval,
     on_progress_update: Callable[[str, str, int], None] | None = None,
-    drag_properties: DragProperties | None = DEFAULT_DRAG_PROPERTIES,
+    default_drag_properties: DragProperties | None = DEFAULT_DRAG_PROPERTIES,
 ) -> PropagationResult:
     """Run the complete Orekit propagation pipeline for one run.
 
-    drag_properties applies to all satellites; None switches atmospheric drag off.
+    default_drag_properties is used for satellites without their own drag values.
+    None switches atmospheric drag off for all satellites.
     """
     report_progress(
         run_id,
@@ -219,7 +225,7 @@ def run_orekit_engine(
             propagation_start_time=propagation_start_time,
             propagation_end_time=propagation_end_time,
             earth_shape=earth_shape,
-            drag_properties=drag_properties,
+            default_drag_properties=default_drag_properties,
         )
         global_tracks.append(
             SatelliteTrajectory(

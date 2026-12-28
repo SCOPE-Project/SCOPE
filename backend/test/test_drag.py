@@ -61,6 +61,28 @@ def test_reentry_before_window_end_gives_a_clear_error(start_after_days):
         propagate_satellite(propagator, start, start + timedelta(days=30))
 
 
+def test_engine_uses_the_drag_values_of_the_satellite(monkeypatch):
+    from core.models.assets import GroundStationInformation, TimeInterval
+    from core.orbit_engine import orekit_engine
+
+    used = []
+    real_builder = orekit_engine.build_satellite_propagator
+
+    def spy(satellite_info, drag_properties):
+        used.append(drag_properties)
+        return real_builder(satellite_info=satellite_info, drag_properties=drag_properties)
+
+    monkeypatch.setattr(orekit_engine, "build_satellite_propagator", spy)
+    own, other = _satellite(), _satellite()
+    own.name, own.drag = "Own", DragProperties(50.0, 0.1, 2.4)
+    station = [GroundStationInformation("GS", 78.23, 15.39, 5.0)]
+    window = TimeInterval(EPOCH, EPOCH + timedelta(minutes=10))
+
+    orekit_engine.run_orekit_engine("a", [own, other], station, window)
+    orekit_engine.run_orekit_engine("b", [own], station, window, default_drag_properties=None)
+    assert used == [own.drag, DEFAULT_DRAG_PROPERTIES, None]
+
+
 def test_drag_properties_must_be_positive():
     with pytest.raises(ValueError):
         DragProperties(mass_kg=0.0)

@@ -1,6 +1,7 @@
 # app/repositories/asset_repository.py
 import uuid
 import warnings
+from math import isfinite
 from collections.abc import Sequence
 from typing import Any
 from datetime import datetime, timezone
@@ -9,7 +10,7 @@ from api_connect.satio_session import SatIOSession
 from pydantic_models.definitions import SatelliteModel
 from pydantic_models.activity import ActivityInfoModel, ActivityStatus
 from pydantic_models.schedule_event import ScheduleEventModel
-from core.models.assets import SatelliteInformation, GroundStationInformation
+from core.models.assets import DEFAULT_DRAG_PROPERTIES, DragProperties, SatelliteInformation, GroundStationInformation
 from core.models.scheduling import LinkBlock, ScheduledLinkStatus, OverrideState
 from core.models.activities import Activity, AssetSchedule
 from app.models.satos import ActivityDTO, AssetInformation
@@ -29,6 +30,7 @@ from app.services.satos_connector import (
 
 class AssetRepository:
     _satellite_infos: dict[str, SatelliteInformation] = {}
+    _drag_warnings: dict[str, str] = {}
     _groundstation_infos: dict[str, GroundStationInformation] = {}
     
     _raw_asset_models: dict[str, SatelliteModel] = {}
@@ -92,6 +94,8 @@ class AssetRepository:
                                 start_event=act.start_event,
                                 end_event=act.end_event,
                                 name=getattr(act, "name", "") or "",
+                                # Needed to recognise downlinks SCOPE committed earlier.
+                                initiator=getattr(act, "initiator", None),
                             )
                         )
                     cls._schedules.append(
@@ -123,7 +127,8 @@ class AssetRepository:
                                 name=asset_name,
                                 eligible=True,
                                 classification="satellite",
-                                details=cls._satellite_infos[asset_name]
+                                details=cls._satellite_infos[asset_name],
+                                warning=cls._drag_warnings.get(asset_name),
                             ))
                         except Exception as e:
                             reason = f"Malformed satellite model: {e}"
@@ -263,17 +268,58 @@ class AssetRepository:
         if state_timestamp is None:
             raise ValueError(f"{satellite_name}: Missing required variable: 'state_timestamp'")
         
-        # 5. Create the internal domain model
+        # 5. Drag values are optional: fall back to defaults, but tell the operator
+        drag, drag_warning = cls._read_drag_properties(raw_satellite_model.variableDefinitions)
+        cls._drag_warnings.pop(satellite_name, None)
+        if drag_warning:
+            cls._drag_warnings[satellite_name] = drag_warning
+            warnings.warn(f"{satellite_name}: {drag_warning}", UserWarning)
+
+        # 6. Create the internal domain model
         satellite_information = SatelliteInformation(
             name=satellite_name,
             position_r=position_r,
             velocity_v=velocity_v,
-            state_timestamp=state_timestamp
+            state_timestamp=state_timestamp,
+            drag=drag,
         )
         
-        # 6. Cache and return
+        # 7. Cache and return
         cls._satellite_infos[satellite_name] = satellite_information
         return satellite_information
+
+    @staticmethod
+    def _read_drag_properties(variable_definitions) -> tuple[DragProperties | None, str | None]:
+        """
+        Reads mass [kg], cross_section [m^2] and drag_coefficient [-] from the SatOS variables.
+
+        The three values are only used together, because mixing real and assumed values would
+        give a meaningless ballistic coefficient.
+
+        :return: (drag properties or None, warning or None)
+        """
+        values: dict[str, float] = {}
+        for var in variable_definitions:
+            if var.name in ("mass", "cross_section", "drag_coefficient"):
+                default = var.floatDefinition.defaultValue if var.floatDefinition else None
+                # 0.0 is the usual API default and physically impossible here.
+                if default is not None and isfinite(default) and default > 0.0:
+                    values[var.name] = float(default)
+
+        unusable = [name for name in ("mass", "cross_section", "drag_coefficient") if name not in values]
+        if not unusable:
+            return DragProperties(
+                mass_kg=values["mass"],
+                cross_section_m2=values["cross_section"],
+                drag_coefficient=values["drag_coefficient"],
+            ), None
+
+        fallback = DEFAULT_DRAG_PROPERTIES
+        return None, (
+            f"Drag uses assumed values ({fallback.mass_kg:g} kg, {fallback.cross_section_m2:g} m², "
+            f"Cd {fallback.drag_coefficient:g}). Missing or not a positive float in SatOS: "
+            f"{', '.join(unusable)}."
+        )
     
     @classmethod
     def get_groundstation_information(cls, groundstation_name: str) -> GroundStationInformation:

@@ -85,13 +85,18 @@ def main() -> None:
     satellites, stations, schedules = (
         load_satos_assets(scenario) if source == "satos" else load_local_assets(scenario)
     )
+    drag = DragProperties(**scenario["drag"]) if scenario["drag"] else None
+    for satellite in satellites:
+        origin = "SatOS" if satellite.drag else "scenario.json"
+        print(f"Drag of {satellite.name}: " + (f"{satellite.drag or drag} from {origin}" if drag else "off"))
+
     result = run_orekit_engine(
         run_id="evaluation",
         satellite_infos=satellites,
         groundstation_infos=stations,
         time_interval=TimeInterval(parse_time(scenario["start_time"]), parse_time(scenario["end_time"])),
         on_progress_update=lambda _run, message, percent: print(f"[{percent:3d}%] {message}"),
-        drag_properties=DragProperties(**scenario["drag"]) if scenario["drag"] else None,
+        default_drag_properties=drag,
     )
     _, links = derive_and_filter_links(
         propagation_result=result,
