@@ -1,0 +1,10 @@
+﻿Configuration,Strategy,Selected links,Useful downlink (MB),Data loss (MB),Final storage S1/S2/S3 (%),Resource conflicts,Baseline conflicts,Planning time (ms)
+Nominal,D,47,72360.0,0.0,0.0 / 1.7 / 0.0,0,0,2.4
+Nominal,T,43,74040.0,0.0,0.0 / 0.0 / 0.0,0,0,9.4
+Nominal,U,43,74040.0,0.0,0.0 / 0.0 / 0.0,0,0,2.3
+Storage pressure,D,47,259401.8,0.0,0.0 / 69.6 / 0.0,0,0,4.3
+Storage pressure,T,43,312142.7,0.0,0.0 / 15.0 / 1.9,0,0,3.8
+Storage pressure,U,43,322093.2,0.0,0.0 / 1.9 / 5.1,0,0,2.5
+Asymmetric storage,D,47,179401.8,0.0,0.0 / 29.6 / 0.0,0,0,3.4
+Asymmetric storage,T,44,205880.0,3160.0,0.0 / 0.0 / 0.0,0,0,1.9
+Asymmetric storage,U,44,209040.0,0.0,0.0 / 0.0 / 0.0,0,0,2.1

@@ -1,0 +1,26 @@
+{
+  "placeholder": true,
+  "placeholder_note": "Planning window, ground stations, storage values, elevation limits and drag values are ASSUMPTIONS. Replace them, then set placeholder to false.",
+  "start_time": "2026-09-13T18:00:00Z",
+  "end_time": "2026-09-14T18:00:00Z",
+  "satellites": ["Sat1_Group1", "Sat2_Group1", "Sat3_Group1"],
+  "groundstations": [
+    {"name": "GS1_Group1", "latitude": 78.23, "longitude": 15.39, "min_link_elevation": 5.0},
+    {"name": "GS2_Group1", "latitude": 68.32, "longitude": -133.55, "min_link_elevation": 5.0},
+    {"name": "GS3_Group1", "latitude": -72.01, "longitude": 2.53, "min_link_elevation": 5.0}
+  ],
+  "local_state_config": "app/config/update_state_config.json",
+  "local_activities": "config/default_activities.json",
+  "min_aos_los_elevation_deg": null,
+  "min_peak_elevation_deg": null,
+  "drag": {"mass_kg": 100.0, "cross_section_m2": 0.5, "drag_coefficient": 2.2},
+  "capacity_mb": 100000.0,
+  "payload_generation_rate_mb_per_s": 4.0,
+  "downlink_rate_mb_per_s": 25.0,
+  "urgency": {"alpha": 2.0, "exponent": 2.0},
+  "initial_storage_percent": {
+    "Nominal": [5, 5, 5],
+    "Storage pressure": [90, 90, 90],
+    "Asymmetric storage": [95, 50, 5]
+  }
+}

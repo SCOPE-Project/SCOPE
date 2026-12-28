@@ -16,6 +16,28 @@ class SatelliteInformation:
     state_timestamp: datetime
 
 
+@dataclass(frozen=True)
+class DragProperties:
+    """Satellite properties needed for atmospheric drag.
+
+    SatOS does not provide these values, so the defaults are ASSUMPTIONS for a small
+    VLEO satellite (drag coefficient * area / mass = 0.011 m^2/kg). Replace them with
+    the real satellite data before using the results.
+    """
+    mass_kg: float = 100.0
+    cross_section_m2: float = 0.5
+    drag_coefficient: float = 2.2
+
+    def __post_init__(self) -> None:
+        from math import isfinite
+        values = (self.mass_kg, self.cross_section_m2, self.drag_coefficient)
+        if not all(isfinite(value) and value > 0.0 for value in values):
+            raise ValueError("Drag properties must be finite and greater than zero.")
+
+
+DEFAULT_DRAG_PROPERTIES = DragProperties()
+
+
 @dataclass
 class GroundStationInformation:
     name: str

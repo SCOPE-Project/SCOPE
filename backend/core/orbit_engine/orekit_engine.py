@@ -11,6 +11,8 @@ from typing import Callable
 from datetime import datetime
 
 from core.models.assets import (
+    DEFAULT_DRAG_PROPERTIES,
+    DragProperties,
     GroundStationInformation,
     SatelliteInformation,
     TimeInterval,
@@ -55,10 +57,12 @@ def propagate_and_extract_for_satellite(
     propagation_start_time: datetime,
     propagation_end_time: datetime,
     earth_shape: OneAxisEllipsoid,
+    drag_properties: DragProperties | None = DEFAULT_DRAG_PROPERTIES,
 ) -> tuple[list[GlobalTrackPoint], list[OverpassBlock]]:
     """Propagates a single satellite and extracts its global track and overpass blocks."""
     propagator, inertial_frame = build_satellite_propagator(
         satellite_info=satellite_info,
+        drag_properties=drag_properties,
     )
     satellite_event_log: list[OverpassEvent] = []
 
@@ -134,8 +138,12 @@ def run_orekit_engine(
     groundstation_infos: list[GroundStationInformation],
     time_interval: TimeInterval,
     on_progress_update: Callable[[str, str, int], None] | None = None,
+    drag_properties: DragProperties | None = DEFAULT_DRAG_PROPERTIES,
 ) -> PropagationResult:
-    """Run the complete Orekit propagation pipeline for one run."""
+    """Run the complete Orekit propagation pipeline for one run.
+
+    drag_properties applies to all satellites; None switches atmospheric drag off.
+    """
     report_progress(
         run_id,
         "Preparing Orekit engine...",
@@ -211,6 +219,7 @@ def run_orekit_engine(
             propagation_start_time=propagation_start_time,
             propagation_end_time=propagation_end_time,
             earth_shape=earth_shape,
+            drag_properties=drag_properties,
         )
         global_tracks.append(
             SatelliteTrajectory(

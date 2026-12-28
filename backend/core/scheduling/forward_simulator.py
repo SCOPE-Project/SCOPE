@@ -1,7 +1,9 @@
+import heapq
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Set, Tuple, Union
 from collections import defaultdict
+from itertools import count
 
 from core.models.scheduling import (
     LinkBlock,
@@ -28,6 +30,15 @@ class _PayloadSimEvent:
 
 
 @dataclass
+class _CommittedDownlinkSimEvent:
+    """Downlink that an earlier SCOPE run already committed to SatOS."""
+    start_time: datetime
+    end_time: datetime
+    satellite_name: str
+    activity: Activity
+
+
+@dataclass
 class _TradeoffGroupSimEvent:
     start_time: datetime
     end_time: datetime
@@ -35,7 +46,32 @@ class _TradeoffGroupSimEvent:
     group: TradeOffGroup
 
 
-_SimEvent = Union[_PayloadSimEvent, _TradeoffGroupSimEvent]
+@dataclass
+class _DownlinkSimEvent:
+    """Execution of one selected link, queued when its trade-off group is resolved."""
+    start_time: datetime
+    end_time: datetime
+    tradeoff_id: str
+    link: LinkBlock
+    score: float
+    override_state: OverrideState
+
+
+_SimEvent = Union[
+    _PayloadSimEvent,
+    _CommittedDownlinkSimEvent,
+    _TradeoffGroupSimEvent,
+    _DownlinkSimEvent,
+]
+
+# Processing order of events that start at the same instant: baseline activities first,
+# then the trade-off decision, then the downlinks that decision selected.
+_EVENT_PRIORITY = {
+    _PayloadSimEvent: 0,
+    _CommittedDownlinkSimEvent: 0,
+    _TradeoffGroupSimEvent: 1,
+    _DownlinkSimEvent: 2,
+}
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -50,6 +86,15 @@ class ForwardSimulationScheduler(BaseScheduler):
     Multi-Pass Dynamic Greedy Forward Simulation Scheduler.
     Steps chronologically through scenario events, updating satellite buffer state D(t),
     evaluating payload inflows and downlink offloads, and applying scoring rules.
+
+    All links of a trade-off group are scored and selected against the buffer level at
+    the start of the group, so a score does not depend on which sibling link wins. The
+    selected links are then executed one by one at their own start time. Each link can
+    therefore only offload data that is really on board at that moment, and for every
+    satellite: initial + generated == downlinked + lost + final.
+
+    Baseline activities on a satellite generate payload data, except downlinks committed
+    by an earlier SCOPE run. Those offload data and count towards the downlinked total.
     """
 
     def solve(
@@ -111,7 +156,7 @@ class ForwardSimulationScheduler(BaseScheduler):
         # 3. Build Unified Chronological Event Queue within Scenario Horizon
         events: List[_SimEvent] = []
 
-        # Filter and add SatOS Payload activities overlapping [scenario_start, scenario_end]
+        # Filter and add SatOS baseline activities overlapping [scenario_start, scenario_end]
         for sat_name, activities in asset_schedules.items():
             if sat_name in satellite_configs:
                 for act in activities:
@@ -127,8 +172,11 @@ class ForwardSimulationScheduler(BaseScheduler):
                         # Clamp activity interval to scenario boundaries
                         clamped_start = max(act_start, scenario_start)
                         clamped_end = min(act_end, scenario_end)
+                        event_type = (
+                            _CommittedDownlinkSimEvent if act.is_scope_downlink else _PayloadSimEvent
+                        )
                         events.append(
-                            _PayloadSimEvent(
+                            event_type(
                                 start_time=clamped_start,
                                 end_time=clamped_end,
                                 satellite_name=sat_name,
@@ -147,8 +195,23 @@ class ForwardSimulationScheduler(BaseScheduler):
                 )
             )
 
-        # Sort events chronologically by start_time
-        events.sort(key=lambda e: e.start_time)
+        # Chronological queue. Selected links are pushed while the simulation runs.
+        sequence = count()
+        event_queue: List[Tuple[datetime, int, int, _SimEvent]] = []
+
+        def _push(sim_event: _SimEvent) -> None:
+            heapq.heappush(
+                event_queue,
+                (
+                    _ensure_utc(sim_event.start_time),
+                    _EVENT_PRIORITY[type(sim_event)],
+                    next(sequence),
+                    sim_event,
+                ),
+            )
+
+        for sim_event in events:
+            _push(sim_event)
 
         # 4. Output Plan Maps
         current_plan: Dict[str, ScheduledLinkStatus] = {}
@@ -170,7 +233,8 @@ class ForwardSimulationScheduler(BaseScheduler):
                 )
 
         # 5. Simulation Execution Loop
-        for event in events:
+        while event_queue:
+            event = heapq.heappop(event_queue)[-1]
             if isinstance(event, _PayloadSimEvent):
                 sat_name = event.satellite_name
                 config = satellite_configs[sat_name]
@@ -220,6 +284,76 @@ class ForwardSimulationScheduler(BaseScheduler):
                         event_type=BufferEventType.PAYLOAD_END,
                         associated_id=str(act.uuid),
                     )
+                )
+
+            elif isinstance(event, _CommittedDownlinkSimEvent):
+                sat_name = event.satellite_name
+                config = satellite_configs[sat_name]
+                level_before = current_buffer[sat_name]
+                duration_sec = max(0.0, (event.end_time - event.start_time).total_seconds())
+                offload = min(level_before, duration_sec * config.downlink_rate_mbps)
+                current_buffer[sat_name] = level_before - offload
+                total_downlinked[sat_name] += offload
+
+                for timestamp, level, event_type in (
+                    (event.start_time, level_before, BufferEventType.DOWNLINK_START),
+                    (event.end_time, current_buffer[sat_name], BufferEventType.DOWNLINK_END),
+                ):
+                    profile_points[sat_name].append(
+                        BufferProfilePoint(
+                            timestamp=timestamp,
+                            level_mb=round(level, 2),
+                            percentage=round(level / config.capacity_mb * 100.0, 2),
+                            event_type=event_type,
+                            associated_id=str(event.activity.uuid),
+                        )
+                    )
+
+            elif isinstance(event, _DownlinkSimEvent):
+                link = event.link
+                lid = link.link_id
+                sat_name = link.satellite_name
+                config = satellite_configs[sat_name]
+
+                # Offload what is on board now, not what was on board when the group started.
+                incoming_buf = current_buffer[sat_name]
+                _, useful_offload = scoring_rule.compute_score(link, incoming_buf, config)
+                useful_offload = min(useful_offload, incoming_buf)
+                total_downlinked[sat_name] += useful_offload
+
+                start_pct = (incoming_buf / config.capacity_mb * 100.0) if config.capacity_mb > 0 else 0.0
+                profile_points[sat_name].append(
+                    BufferProfilePoint(
+                        timestamp=link.start_time,
+                        level_mb=round(incoming_buf, 2),
+                        percentage=round(start_pct, 2),
+                        event_type=BufferEventType.DOWNLINK_START,
+                        associated_id=lid,
+                    )
+                )
+
+                current_buffer[sat_name] = incoming_buf - useful_offload
+                end_pct = (current_buffer[sat_name] / config.capacity_mb * 100.0) if config.capacity_mb > 0 else 0.0
+                profile_points[sat_name].append(
+                    BufferProfilePoint(
+                        timestamp=link.end_time,
+                        level_mb=round(current_buffer[sat_name], 2),
+                        percentage=round(end_pct, 2),
+                        event_type=BufferEventType.DOWNLINK_END,
+                        associated_id=lid,
+                    )
+                )
+
+                current_plan[lid] = ScheduledLinkStatus(
+                    link=link,
+                    is_scheduled=True,
+                    override_state=event.override_state,
+                    tradeoff_id=event.tradeoff_id,
+                    score=round(event.score, 2),
+                    useful_data_offloaded_mb=round(useful_offload, 2),
+                    incoming_buffer_mb=round(incoming_buf, 2),
+                    potential_data_downlink_mb=round(useful_offload, 2),
+                    rejection_reason=None,
                 )
 
             elif isinstance(event, _TradeoffGroupSimEvent):
@@ -274,51 +408,24 @@ class ForwardSimulationScheduler(BaseScheduler):
                     if not any(conflict_id in scheduled_link_ids for conflict_id in conflicts):
                         scheduled_link_ids.add(cid)
 
-                # 3. Update Plan Status and Deduct Buffer for Winners
+                # 3. Queue winners for chronological execution, record losers immediately
                 for l in group_links:
                     lid = l.link_id
-                    sat_name = l.satellite_name
-                    config = satellite_configs[sat_name]
                     override = user_overrides.get(lid, OverrideState.AUTO)
                     score_val, useful_offload, incoming_buf = group_evaluations[lid]
 
                     if lid in scheduled_link_ids:
-                        total_downlinked[sat_name] += useful_offload
-
-                        # Record profile points
-                        start_pct = (current_buffer[sat_name] / config.capacity_mb * 100.0) if config.capacity_mb > 0 else 0.0
-                        profile_points[sat_name].append(
-                            BufferProfilePoint(
-                                timestamp=l.start_time,
-                                level_mb=round(current_buffer[sat_name], 2),
-                                percentage=round(start_pct, 2),
-                                event_type=BufferEventType.DOWNLINK_START,
-                                associated_id=lid,
+                        # The buffer is drained when the link itself is reached, so that
+                        # earlier links and payload activities of the same satellite count.
+                        _push(
+                            _DownlinkSimEvent(
+                                start_time=_ensure_utc(l.start_time),
+                                end_time=_ensure_utc(l.end_time),
+                                tradeoff_id=tradeoff_id,
+                                link=l,
+                                score=score_val,
+                                override_state=override,
                             )
-                        )
-
-                        current_buffer[sat_name] = max(0.0, current_buffer[sat_name] - useful_offload)
-                        end_pct = (current_buffer[sat_name] / config.capacity_mb * 100.0) if config.capacity_mb > 0 else 0.0
-                        profile_points[sat_name].append(
-                            BufferProfilePoint(
-                                timestamp=l.end_time,
-                                level_mb=round(current_buffer[sat_name], 2),
-                                percentage=round(end_pct, 2),
-                                event_type=BufferEventType.DOWNLINK_END,
-                                associated_id=lid,
-                            )
-                        )
-
-                        current_plan[lid] = ScheduledLinkStatus(
-                            link=l,
-                            is_scheduled=True,
-                            override_state=override,
-                            tradeoff_id=tradeoff_id,
-                            score=round(score_val, 2),
-                            useful_data_offloaded_mb=round(useful_offload, 2),
-                            incoming_buffer_mb=round(incoming_buf, 2),
-                            potential_data_downlink_mb=round(useful_offload, 2),
-                            rejection_reason=None,
                         )
                     else:
                         if override == OverrideState.EXCLUDED:
