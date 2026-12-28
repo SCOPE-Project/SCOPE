@@ -1,0 +1,2 @@
+# Only needed for the comparison with the optimum
+scipy>=1.11

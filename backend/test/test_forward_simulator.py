@@ -1,6 +1,7 @@
+import random
 import pytest
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from core.models.scheduling import (
     LinkBlock,
@@ -437,4 +438,152 @@ def test_excluded_and_losing_links_retain_objective_score():
     assert plan_pinned["L2_Sat1_GS2"].score == expected_score
 
 
+# =====================================================================
+# Data balance (regression: links of one group must not offload data twice)
+# =====================================================================
 
+def _balance_link(link_id, sat, gs, start_s, end_s, t0):
+    return LinkBlock(
+        link_id=link_id,
+        satellite_name=sat,
+        groundstation_name=gs,
+        start_time=t0 + timedelta(seconds=start_s),
+        end_time=t0 + timedelta(seconds=end_s),
+        duration_seconds=float(end_s - start_s),
+        estimated_data_capacity_mb=(end_s - start_s) * 10.0,
+    )
+
+
+def _balance_payload(sat, start_s, end_s, t0):
+    return Activity(
+        uuid=uuid.uuid4(),
+        schedule_name=sat,
+        status=1,
+        start_event=ScheduleEventModel(uuid=uuid.uuid4(), id="S", name="Payload", timestamp=t0 + timedelta(seconds=start_s), schedule_1=sat),
+        end_event=ScheduleEventModel(uuid=uuid.uuid4(), id="E", name="Payload End", timestamp=t0 + timedelta(seconds=end_s), schedule_1=sat),
+        name="Payload",
+    )
+
+
+def _assert_balanced(profiles, configs):
+    for sat, prof in profiles.items():
+        inflow = configs[sat].initial_level_mb + prof.total_generated_mb
+        outflow = prof.total_downlinked_mb + prof.total_lost_mb + prof.final_level_mb
+        assert inflow == pytest.approx(outflow, abs=0.05)
+
+
+@pytest.mark.parametrize("with_payload", [False, True])
+def test_two_links_of_one_satellite_in_one_group_do_not_double_count(with_payload):
+    """
+    A (Sat-1) conflicts with B (Sat-2), and B conflicts with C (Sat-1). A and C are both
+    scheduled within the same group. C may only offload what A left on board, plus what
+    a payload activity between the two links generated.
+    """
+    t0 = datetime(2026, 8, 18, 10, 0, 0, tzinfo=timezone.utc)
+    links = [
+        _balance_link("A", "Sat-1", "GS-1", 0, 300, t0),
+        _balance_link("B", "Sat-2", "GS-1", 290, 410, t0),
+        _balance_link("C", "Sat-1", "GS-1", 400, 700, t0),
+    ]
+    configs = {
+        "Sat-1": SatelliteBufferConfig("Sat-1", 5000.0, 3000.0, 4.0, 10.0),
+        "Sat-2": SatelliteBufferConfig("Sat-2", 5000.0, 100.0, 4.0, 10.0),
+    }
+    schedules = {"Sat-1": [_balance_payload("Sat-1", 310, 390, t0)]} if with_payload else {}
+    generated = 320.0 if with_payload else 0.0
+
+    structure = build_conflict_structure(links)
+    assert len(structure.trade_off_groups) == 1
+
+    plan, profiles = ForwardSimulationScheduler().solve(
+        candidate_links={l.link_id: l for l in links},
+        user_overrides={},
+        satellite_configs=configs,
+        conflict_structure=structure,
+        asset_schedules=schedules,
+        scoring_rule=ThroughputScoringRule(),
+        scenario_start=t0,
+        scenario_end=t0 + timedelta(hours=1),
+    )
+
+    assert plan["A"].is_scheduled and plan["C"].is_scheduled and not plan["B"].is_scheduled
+    assert plan["A"].useful_data_offloaded_mb == 3000.0
+    assert plan["C"].useful_data_offloaded_mb == generated
+    # Scores still use the level at the start of the group.
+    assert plan["A"].score == plan["C"].score == 3000.0
+    assert profiles["Sat-1"].total_downlinked_mb == 3000.0 + generated
+    assert profiles["Sat-1"].final_level_mb == 0.0
+    _assert_balanced(profiles, configs)
+
+
+def test_data_balance_holds_for_random_scenarios():
+    """initial + generated == downlinked + lost + final, whatever the scenario looks like."""
+    t0 = datetime(2026, 8, 18, 0, 0, 0, tzinfo=timezone.utc)
+    rng = random.Random(7)
+    for _ in range(50):
+        links = []
+        for i in range(25):
+            start = rng.randrange(0, 20_000)
+            links.append(_balance_link(f"L{i}", f"Sat-{rng.randint(1, 3)}", f"GS-{rng.randint(1, 3)}", start, start + rng.randrange(60, 900), t0))
+        configs = {
+            f"Sat-{n}": SatelliteBufferConfig(f"Sat-{n}", 5000.0, rng.uniform(0, 5000), 4.0, 10.0)
+            for n in (1, 2, 3)
+        }
+        schedules = {}
+        for sat in configs:
+            starts = [rng.randrange(0, 20_000) for _ in range(6)]
+            schedules[sat] = [_balance_payload(sat, s, s + rng.randrange(60, 900), t0) for s in starts]
+
+        _, profiles = ForwardSimulationScheduler().solve(
+            candidate_links={l.link_id: l for l in links},
+            user_overrides={},
+            satellite_configs=configs,
+            conflict_structure=build_conflict_structure(links),
+            asset_schedules=schedules,
+            scenario_start=t0,
+            scenario_end=t0 + timedelta(hours=6),
+        )
+        _assert_balanced(profiles, configs)
+
+
+def test_committed_scope_downlinks_drain_the_buffer_instead_of_filling_it():
+    """
+    Replanning a window whose downlinks are already in SatOS: the committed downlink must
+    not generate payload data, and it leaves less data for a later link.
+    """
+    t0 = datetime(2026, 8, 18, 10, 0, 0, tzinfo=timezone.utc)
+    committed = _balance_payload("Sat-1", 100, 200, t0)
+    committed.initiator = "SCOPE_auto-scheduled"
+    payload = _balance_payload("Sat-1", 300, 400, t0)
+    payload.initiator = "PL Mission Planner"
+    link = _balance_link("L", "Sat-1", "GS-1", 500, 800, t0)
+    configs = {"Sat-1": SatelliteBufferConfig("Sat-1", 5000.0, 1500.0, 4.0, 10.0)}
+
+    plan, profiles = ForwardSimulationScheduler().solve(
+        candidate_links={"L": link},
+        user_overrides={},
+        satellite_configs=configs,
+        conflict_structure=build_conflict_structure([link]),
+        asset_schedules={"Sat-1": [committed, payload]},
+        scenario_start=t0,
+        scenario_end=t0 + timedelta(hours=1),
+    )
+
+    profile = profiles["Sat-1"]
+    assert profile.total_generated_mb == 400.0  # payload only
+    assert plan["L"].incoming_buffer_mb == 900.0  # 1500 - 100 s * 10 MB/s + 400
+    assert plan["L"].useful_data_offloaded_mb == 900.0
+    assert profile.total_downlinked_mb == 1900.0
+    assert [p.event_type for p in profile.profile_points if p.associated_id == str(committed.uuid)] == [
+        BufferEventType.DOWNLINK_START, BufferEventType.DOWNLINK_END,
+    ]
+    _assert_balanced(profiles, configs)
+
+
+@pytest.mark.parametrize("override, user", [(None, None), (OverrideState.PINNED, "Jo"), (OverrideState.PINNED, None)])
+def test_activities_created_by_scope_are_recognised_as_downlinks(override, user):
+    from app.repositories import AssetRepository
+
+    link = _balance_link("L", "Sat-1", "GS-1", 0, 300, datetime(2026, 8, 18, tzinfo=timezone.utc))
+    pair = AssetRepository.create_activity_pair_from_link_block(link, override_state=override, user=user)
+    assert all(activity.is_scope_downlink for activity in pair)

@@ -36,6 +36,17 @@ It is NOT necessary to download SDK's of all assets. Each asset carries informat
 It is only necessary to download and install ONE SDK in order to connect to the SatOS API.
 This is reflected by having only one asset folder in `libs\`, which is the only one being installed through requirements.txt.
 
+### Satellite variables for atmospheric drag
+SCOPE reads three optional float variables of each satellite from SatOS (their default value is used):
+
+| Variable | Unit | Meaning |
+|---|---|---|
+| `mass` | kg | satellite mass |
+| `cross_section` | m² | area facing the direction of flight |
+| `drag_coefficient` | - | typically 2 to 2.5 |
+
+If one of them is missing or not greater than zero, SCOPE uses the assumed values from `backend/core/models/assets.py` for all three and shows a warning next to the satellite. After changing them in SatOS, reload the assets in SCOPE.
+
 ## React Frontend Dev Setup
 npm setup for React/Vite frontend development.
 

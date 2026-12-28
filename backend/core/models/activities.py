@@ -7,6 +7,9 @@ from pydantic import UUID4, UUID7
 from pydantic_models.schedule_event import ScheduleEventModel
 
 
+SCOPE_INITIATOR_PREFIX = "SCOPE_"
+
+
 @dataclass
 class Activity:
     uuid: UUID4 | UUID7
@@ -19,6 +22,11 @@ class Activity:
     priority: int = 0
     initiator: Optional[str] = None
     executor: Optional[str] = None
+
+    @property
+    def is_scope_downlink(self) -> bool:
+        """True for downlinks that SCOPE committed to SatOS in an earlier planning run."""
+        return (self.initiator or "").startswith(SCOPE_INITIATOR_PREFIX)
 
 
 @dataclass

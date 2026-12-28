@@ -23,6 +23,7 @@ class AssetInformation(BaseModel):
     classification: str  # "satellite", "groundstation", or "ineligible"
     details: Union[SatelliteInformation, GroundStationInformation, None] = None
     error: Optional[str] = None
+    warning: Optional[str] = None  # asset is usable, but the operator should know this
 
 
 class AssetInitializationResponse(BaseModel):

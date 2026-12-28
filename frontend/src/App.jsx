@@ -5296,6 +5296,7 @@ export default function App() {
           />
           <span className="asset-name">{asset.name}</span>
           {!asset.eligible && warningMessage && renderAssetWarning(warningMessage)}
+          {asset.eligible && asset.warning && renderAssetWarning(asset.warning)}
         </label>
           )
         })()
@@ -7453,6 +7454,7 @@ export default function App() {
                           />
                           <span className="asset-name">{asset.name}</span>
                           {!asset.eligible && asset.error && renderAssetWarning(asset.error)}
+                          {asset.eligible && asset.warning && renderAssetWarning(asset.warning)}
                         </label>
                       ))}
                       {satelliteAssets.length === 0 && <p>No satellite assets available.</p>}
