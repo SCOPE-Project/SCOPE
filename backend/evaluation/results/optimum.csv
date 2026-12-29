@@ -1,0 +1,16 @@
+﻿Configuration,Strategy,Selected links,Useful downlink (MB),Data loss (MB),Final storage S1/S2/S3 (%),Resource conflicts,Baseline conflicts,Planning time (ms),Downlink vs. optimum (%),Extra loss vs. optimum (MB)
+Nominal,D,38,181026.7,0.0,0.0 / 5.3 / 5.8,0,0,3.1,97.1,0.0
+Nominal,T,36,186360.0,0.0,0.0 / 0.0 / 5.8,0,0,2.2,100.0,0.0
+Nominal,U,37,186360.0,0.0,0.0 / 0.0 / 5.8,0,0,2.7,100.0,0.0
+Nominal,Optimum (min. loss),27,186360.0,0.0,0.0 / 0.0 / 5.8,0,0,21.2,100.0,0.0
+Nominal,Optimum (max. downlink),29,186360.0,0.0,0.0 / 0.0 / 5.8,0,0,19.1,100.0,0.0
+Storage pressure,D,38,307280.9,27056.3,12.2 / 72.2 / 28.4,0,0,3.5,98.3,12248.0
+Storage pressure,T,38,307280.9,27056.3,12.2 / 72.2 / 28.4,0,0,2.2,98.3,12248.0
+Storage pressure,U,34,267457.4,17696.3,53.7 / 49.4 / 58.9,0,0,2.2,85.6,2888.0
+Storage pressure,Optimum (min. loss),39,312150.1,14808.3,23.9 / 66.0 / 30.3,0,0,28.6,99.9,0.0
+Storage pressure,Optimum (max. downlink),39,312557.8,24168.3,14.0 / 66.1 / 30.3,0,0,20.1,100.0,9360.0
+Asymmetric storage,D,38,244913.1,14029.5,12.2 / 50.2 / 5.8,0,0,2.4,84.8,6714.6
+Asymmetric storage,T,36,259518.0,19480.0,12.1 / 30.2 / 5.8,0,0,1.9,89.8,12165.1
+Asymmetric storage,U,34,260792.5,7314.9,25.4 / 15.4 / 18.3,0,0,2.7,90.3,0.0
+Asymmetric storage,Optimum (min. loss),39,287127.1,7314.9,8.9 / 18.0 / 5.8,0,0,27.1,99.4,0.0
+Asymmetric storage,Optimum (max. downlink),38,288859.2,12765.5,8.9 / 10.6 / 6.0,0,0,63.6,100.0,5450.6

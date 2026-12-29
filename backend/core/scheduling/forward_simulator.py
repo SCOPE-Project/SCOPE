@@ -360,7 +360,12 @@ class ForwardSimulationScheduler(BaseScheduler):
                 tradeoff_id = event.tradeoff_id
                 group: TradeOffGroup = event.group
                 group_link_ids = group.link_ids
-                group_links = [candidate_links[lid] for lid in group_link_ids if lid in candidate_links]
+                # Fixed order, because the group order comes from a set and changes between runs.
+                # The score sort below is stable, so among equal scores the earlier link wins.
+                group_links = sorted(
+                    (candidate_links[lid] for lid in group_link_ids if lid in candidate_links),
+                    key=lambda l: (_ensure_utc(l.start_time), l.link_id),
+                )
 
                 if not group_links:
                     continue

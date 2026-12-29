@@ -587,3 +587,39 @@ def test_activities_created_by_scope_are_recognised_as_downlinks(override, user)
     link = _balance_link("L", "Sat-1", "GS-1", 0, 300, datetime(2026, 8, 18, tzinfo=timezone.utc))
     pair = AssetRepository.create_activity_pair_from_link_block(link, override_state=override, user=user)
     assert all(activity.is_scope_downlink for activity in pair)
+
+
+@pytest.mark.parametrize("reverse_group", [False, True])
+def test_equal_scores_are_resolved_in_favour_of_the_earlier_link(reverse_group):
+    """With empty storage all scores are zero. The result must not depend on the group order."""
+    t0 = datetime(2026, 8, 18, 10, 0, 0, tzinfo=timezone.utc)
+    links = [
+        _balance_link("L_B_early", "Sat-1", "GS-1", 0, 300, t0),
+        _balance_link("L_A_late", "Sat-2", "GS-1", 100, 400, t0),
+    ]
+    configs = {
+        sat: SatelliteBufferConfig(
+            satellite_name=sat,
+            capacity_mb=1000.0,
+            initial_level_mb=0.0,
+            payload_generation_rate_mbps=1.0,
+            downlink_rate_mbps=1.0,
+        )
+        for sat in ("Sat-1", "Sat-2")
+    }
+    structure = build_conflict_structure(links)
+    for group in structure.trade_off_groups.values():
+        group.link_ids.sort(reverse=reverse_group)
+
+    plan, _ = run_forward_simulation(
+        candidate_links={link.link_id: link for link in links},
+        user_overrides={},
+        satellite_configs=configs,
+        conflict_structure=structure,
+        asset_schedules={},
+        scenario_start=t0,
+        scenario_end=t0 + timedelta(seconds=600),
+    )
+
+    assert plan["L_B_early"].is_scheduled is True
+    assert plan["L_A_late"].is_scheduled is False
